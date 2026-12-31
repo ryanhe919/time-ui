@@ -15,6 +15,8 @@ import {
   useId,
   useMemo,
   useRef,
+  useState,
+  type AnimationEvent as ReactAnimationEvent,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -287,6 +289,22 @@ export const Modal = forwardRef<HTMLDivElement, ModalProps>(function Modal(props
   const overlayRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const [hasEntered, setHasEntered] = useState(false);
+
+  useEffect(() => {
+    if (!open) setHasEntered(false);
+  }, [open]);
+
+  const onPanelAnimationEnd = useCallback((e: ReactAnimationEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (
+      e.animationName === 'timeui-modal-pop' ||
+      e.animationName === 'timeui-modal-pop-anchored' ||
+      e.animationName === 'timeui-modal-fade-only'
+    ) {
+      setHasEntered(true);
+    }
+  }, []);
 
   // ── body scroll lock（含滚动条宽度补偿，避免内容水平抖动） ──
   useScrollLock(open && shouldBlockScroll);
@@ -296,6 +314,7 @@ export const Modal = forwardRef<HTMLDivElement, ModalProps>(function Modal(props
   const {
     rect,
     isInteracting,
+    hasInteracted,
     interactionCursor,
     onPanelPointerDown,
     startResize,
@@ -463,6 +482,12 @@ export const Modal = forwardRef<HTMLDivElement, ModalProps>(function Modal(props
   // rect 接管后定位改由 inline style 的 left/top/width/height 承担，
   // 因此动画 keyframes 里的 transform 不能再兼任「居中」，换一套锚定版本。
   const isRectPositioned = rect !== null;
+  const isAwaitingInitialMeasure = isDragResizeEnabled && !isRectPositioned;
+  // 入场动画仅在每次打开完成首次落位时播放一次：
+  // 播完或用户开始拖动/缩放后保持关闭（直到关闭后再次打开），
+  // 防止松开鼠标撤回 `animation: none` 时浏览器重播入场动画造成闪动。
+  const shouldAnimateEnter =
+    !isAwaitingInitialMeasure && !hasEntered && !hasInteracted && !isInteracting;
 
   const panelCss = css`
     position: fixed;
@@ -479,7 +504,19 @@ export const Modal = forwardRef<HTMLDivElement, ModalProps>(function Modal(props
     ${scrollBehavior === 'outside' ? `overflow-y: auto;` : `overflow: hidden;`}
 
     ${isRectPositioned
-      ? `
+      ? ''
+      : `
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: ${panelWidth};
+    max-width: calc(100vw - 32px);
+    max-height: ${maxHeight};
+    `}
+
+    ${shouldAnimateEnter
+      ? isRectPositioned
+        ? `
     animation: timeui-modal-pop-anchored ${panelDuration} ${easing};
     @keyframes timeui-modal-pop-anchored {
       from {
@@ -503,14 +540,7 @@ export const Modal = forwardRef<HTMLDivElement, ModalProps>(function Modal(props
       }
     }
     `
-      : `
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    width: ${panelWidth};
-    max-width: calc(100vw - 32px);
-    max-height: ${maxHeight};
-
+        : `
     animation: timeui-modal-pop ${panelDuration} ${easing};
     @keyframes timeui-modal-pop {
       from {
@@ -533,13 +563,18 @@ export const Modal = forwardRef<HTMLDivElement, ModalProps>(function Modal(props
         }
       }
     }
-    `}
+    `
+      : 'animation: none;'}
 
-    ${isDragResizeEnabled && !isRectPositioned
-      ? // 等待首帧测量：先渲染出来量尺寸，但不让用户看到未落位的一帧。
+    ${isAwaitingInitialMeasure
+      ? // 等待首帧测量：先渲染出来量尺寸，但不让用户看到未落位的一帧；
+        // 此时跳过入场动画，避免 scale(0.985) 让首帧测出的宽高偏小。
         'visibility: hidden;'
       : ''}
-    ${isInteracting ? 'animation: none; user-select: none;' : ''}
+
+    &[data-dragging] {
+      user-select: none;
+    }
 
     /* 自定义滚动条 */
     scrollbar-width: thin;
@@ -707,6 +742,7 @@ export const Modal = forwardRef<HTMLDivElement, ModalProps>(function Modal(props
         style={panelStyle}
         css={panelCss}
         onKeyDown={onKeyDown}
+        onAnimationEnd={onPanelAnimationEnd}
         onPointerDown={isDraggable ? onPanelPointerDown : undefined}
         data-size={size}
         data-scroll-behavior={scrollBehavior}
