@@ -46,8 +46,10 @@ export interface UseModalDragResizeArgs {
 export interface UseModalDragResizeResult {
   /** null 表示尚未接管定位，panel 仍用 CSS 居中。 */
   rect: ModalRect | null;
-  /** 拖拽 / 缩放进行中——用于停掉动画、屏蔽文本选中、给 overlay 套光标。 */
+  /** 拖拽 / 缩放进行中——用于屏蔽文本选中、给 overlay 套光标。 */
   isInteracting: boolean;
+  /** 本次打开周期内是否已发生过拖动 / 缩放交互（关闭后复位）。 */
+  hasInteracted: boolean;
   /** 交互中应该覆盖到全屏的光标；idle 时为 undefined。 */
   interactionCursor?: string;
   onPanelPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
@@ -105,6 +107,7 @@ export function useModalDragResize(args: UseModalDragResizeArgs): UseModalDragRe
   const [interaction, setInteraction] = useState<InteractionState | null>(null);
   const interactionRef = useRef<InteractionState | null>(null);
   interactionRef.current = interaction;
+  const [hasInteracted, setHasInteracted] = useState(false);
 
   /**
    * 统一收口的边界约束：先夹最小尺寸，再夹视口。
@@ -199,6 +202,7 @@ export function useModalDragResize(args: UseModalDragResizeArgs): UseModalDragRe
   useEffect(() => {
     if (isOpen) return;
     setInteraction(null);
+    setHasInteracted(false);
     if (shouldResetRectOnClose && !isControlled) {
       rectRef.current = null;
       setInternalRect(null);
@@ -292,6 +296,7 @@ export function useModalDragResize(args: UseModalDragResizeArgs): UseModalDragRe
       const startRect = resolveStartRect();
       if (!startRect) return;
       event.preventDefault();
+      setHasInteracted(true);
       setInteraction({
         mode: 'drag',
         startX: event.clientX,
@@ -309,6 +314,7 @@ export function useModalDragResize(args: UseModalDragResizeArgs): UseModalDragRe
       if (!startRect) return;
       event.preventDefault();
       event.stopPropagation();
+      setHasInteracted(true);
       setInteraction({
         mode: handle,
         startX: event.clientX,
@@ -323,6 +329,7 @@ export function useModalDragResize(args: UseModalDragResizeArgs): UseModalDragRe
     (dx: number, dy: number) => {
       const current = resolveStartRect();
       if (!current) return;
+      setHasInteracted(true);
       applyRect(clampRect({ ...current, x: current.x + dx, y: current.y + dy }), 'drag');
     },
     [resolveStartRect, applyRect, clampRect],
@@ -332,6 +339,7 @@ export function useModalDragResize(args: UseModalDragResizeArgs): UseModalDragRe
     (dw: number, dh: number) => {
       const current = resolveStartRect();
       if (!current) return;
+      setHasInteracted(true);
       applyRect(
         clampRect({ ...current, width: current.width + dw, height: current.height + dh }),
         'resize',
@@ -343,6 +351,7 @@ export function useModalDragResize(args: UseModalDragResizeArgs): UseModalDragRe
   return {
     rect: isEnabled ? (rect ?? null) : null,
     isInteracting: interaction !== null,
+    hasInteracted: isEnabled ? hasInteracted : false,
     interactionCursor: interaction
       ? interaction.mode === 'drag'
         ? 'move'

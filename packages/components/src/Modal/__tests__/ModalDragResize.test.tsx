@@ -420,3 +420,128 @@ describe('Modal — keyboard drag & resize', () => {
     expect(px(dialog.style.left)).toBe(100);
   });
 });
+
+describe('Modal — drag & resize enter animation stability (#139)', () => {
+  const handleOf = (dir: string) =>
+    document.querySelector<HTMLElement>(`[data-timeui-modal-resize-handle="${dir}"]`)!;
+
+  /** 读取当前挂在 dialog 上的 Emotion class 对应的完整 CSS 规则，避免 JSDOM 不解析 animation shorthand。 */
+  const getDialogCss = (dialog: HTMLElement) => {
+    const emotionClasses = Array.from(dialog.classList).filter((c) => c.startsWith('css-'));
+    const allCss = Array.from(document.querySelectorAll('style'))
+      .map((s) => s.textContent ?? '')
+      .join('\n');
+    const blocks: string[] = [];
+    for (const cls of emotionClasses) {
+      const escaped = cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(`\\.${escaped}[^{]*\\{[^}]*\\}`, 'g');
+      const matches = allCss.match(re);
+      if (matches) blocks.push(...matches);
+    }
+    return blocks.join('\n');
+  };
+
+  it('does not re-trigger the enter animation after releasing a drag', () => {
+    renderWithProviders(
+      <Modal isOpen title="Draggable" isDraggable defaultRect={RECT}>
+        body
+      </Modal>,
+    );
+    const dialog = getDialog();
+    expect(getDialogCss(dialog)).toContain('animation:timeui-modal-pop-anchored');
+
+    const header = screen.getByRole('heading', { name: 'Draggable' });
+    fireEvent.pointerDown(header, { clientX: 0, clientY: 0, button: 0 });
+    expect(dialog).toHaveAttribute('data-dragging', 'true');
+    expect(getDialogCss(dialog)).toContain('animation:none');
+    expect(getDialogCss(dialog)).not.toContain('timeui-modal-pop-anchored');
+
+    fireEvent.pointerMove(window, { clientX: 40, clientY: 30 });
+    fireEvent.pointerUp(window);
+
+    expect(dialog).not.toHaveAttribute('data-dragging');
+    expect(getDialogCss(dialog)).toContain('animation:none');
+    expect(getDialogCss(dialog)).not.toContain('timeui-modal-pop-anchored');
+  });
+
+  it('does not re-trigger the enter animation after releasing a resize', () => {
+    renderWithProviders(
+      <Modal isOpen title="Resizable" isResizable defaultRect={RECT}>
+        body
+      </Modal>,
+    );
+    const dialog = getDialog();
+    expect(getDialogCss(dialog)).toContain('animation:timeui-modal-pop-anchored');
+
+    fireEvent.pointerDown(handleOf('se'), { clientX: 0, clientY: 0, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 50, clientY: 40 });
+    fireEvent.pointerUp(window);
+
+    expect(dialog).not.toHaveAttribute('data-dragging');
+    expect(getDialogCss(dialog)).toContain('animation:none');
+    expect(getDialogCss(dialog)).not.toContain('timeui-modal-pop-anchored');
+  });
+
+  it('disables the enter animation after panel animationend but ignores bubbled child animations', () => {
+    const dispatchAnimationEnd = (target: HTMLElement, animationName: string) => {
+      // React 18 在缺少全局 AnimationEvent 的 jsdom 下监听 webkitAnimationEnd
+      const eventType = 'AnimationEvent' in window ? 'animationend' : 'webkitAnimationEnd';
+      const event = new Event(eventType, { bubbles: true });
+      Object.defineProperty(event, 'animationName', { value: animationName });
+      fireEvent(target, event);
+    };
+
+    renderWithProviders(
+      <Modal isOpen title="Animated" isDraggable defaultRect={RECT}>
+        <span data-testid="spinner">loading</span>
+      </Modal>,
+    );
+    const dialog = getDialog();
+    expect(getDialogCss(dialog)).toContain('animation:timeui-modal-pop-anchored');
+
+    // 子节点动画冒泡与无关动画名均不应提前关闭 panel 的入场动画
+    dispatchAnimationEnd(screen.getByTestId('spinner'), 'timeui-modal-pop-anchored');
+    expect(getDialogCss(dialog)).toContain('animation:timeui-modal-pop-anchored');
+
+    dispatchAnimationEnd(dialog, 'unrelated-animation');
+    expect(getDialogCss(dialog)).toContain('animation:timeui-modal-pop-anchored');
+
+    dispatchAnimationEnd(dialog, 'timeui-modal-pop-anchored');
+    expect(getDialogCss(dialog)).toContain('animation:none');
+    expect(getDialogCss(dialog)).not.toContain('timeui-modal-pop-anchored');
+
+    // 之后拖动再松手，className 与 animation 规则均保持稳定
+    const stableClassName = dialog.className;
+    dragBy(screen.getByRole('heading', { name: 'Animated' }), 30, 20);
+    expect(dialog.className).toBe(stableClassName);
+    expect(getDialogCss(dialog)).toContain('animation:none');
+  });
+
+  it('replays the enter animation when closed and reopened', () => {
+    const { rerender } = renderWithProviders(
+      <Modal isOpen title="Reopen" isDraggable shouldResetRectOnClose={false} defaultRect={RECT}>
+        body
+      </Modal>,
+    );
+    dragBy(screen.getByRole('heading', { name: 'Reopen' }), 20, 20);
+    expect(getDialogCss(getDialog())).toContain('animation:none');
+
+    rerender(
+      <Modal
+        isOpen={false}
+        title="Reopen"
+        isDraggable
+        shouldResetRectOnClose={false}
+        defaultRect={RECT}
+      >
+        body
+      </Modal>,
+    );
+    rerender(
+      <Modal isOpen title="Reopen" isDraggable shouldResetRectOnClose={false} defaultRect={RECT}>
+        body
+      </Modal>,
+    );
+    expect(getDialogCss(getDialog())).toContain('animation:timeui-modal-pop-anchored');
+  });
+});
